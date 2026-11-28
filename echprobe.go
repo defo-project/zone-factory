@@ -337,6 +337,7 @@ func my_quic_then_tcp(echcfg []byte, host string, port string,
 			},
 		}
 		tclient := &http.Client{
+			Timeout:   duration,
 			Transport: ttr,
 		}
 		tresp, terr := tclient.Do(&http.Request{
@@ -603,7 +604,9 @@ func get_https_rrs(host string, port string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{}
+	client := &http.Client{
+		Timeout: duration,
+	}
 	resp, err := client.Do(&http.Request{
 		Method: "GET",
 		Header: map[string][]string{
@@ -996,7 +999,7 @@ func main() {
 		"Group ECHConfig values 'as-found', or 'one-by-one'")
 	flag.BoolVar(&verbose, "v", false, "verbosity")
 	flag.BoolVar(&super_verbose, "vv", false, "lots of verbosity")
-	flag.StringVar(&timeoutstr, "t", "100ms", "Timeout for connections in ms (default 100)")
+	flag.StringVar(&timeoutstr, "t", "400ms", "Timeout for connections in ms (default 400ms)")
 	flag.StringVar(&zonestr, "z", "", "Zone name for PowerDNS output format")
 	flag.Parse()
 
@@ -1006,7 +1009,7 @@ func main() {
 	var derr error
 	duration, derr = time.ParseDuration(timeoutstr)
 	if derr != nil {
-		log.Fatalf("Badly formatted timeout: '%s' (default '100ms') %v\n", timeoutstr, derr)
+		log.Fatalf("Badly formatted timeout: '%s' (default '400ms') %v\n", timeoutstr, derr)
 		os.Exit(1)
 	}
 
