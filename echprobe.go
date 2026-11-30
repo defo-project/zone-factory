@@ -189,6 +189,7 @@ func my_quic_then_tcp(echcfg []byte, host string, port string,
 	var viastr string
 	var e_alpn []string
 	var e_addrs []string
+	var lasterr error
 	skip_h3 := false
 
 	the_url := get_target_url(host, port)
@@ -240,7 +241,7 @@ func my_quic_then_tcp(echcfg []byte, host string, port string,
 		fmt.Printf("addrs: %v\n", e_addrs)
 	}
 	for _, myaddr := range e_addrs {
-		viastr = myaddr + ":" + port
+		viastr = "h3 " + myaddr + ":" + port
 		if !skip_h3 {
 			if super_verbose {
 				fmt.Printf("trying via h3: %s\n", viastr)
@@ -319,12 +320,14 @@ func my_quic_then_tcp(echcfg []byte, host string, port string,
 					return nil, viastr, nil
 				}
 			}
+			lasterr = h3err
 		}
 
 		if super_verbose {
 			fmt.Printf("trying via http/tls/tcp: %v\n", myaddr)
 		}
 		// fallback to trying tls/tcp
+		viastr = "tls/tcp " + myaddr + ":" + port
 		ttr := &http.Transport{
 			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				conn, err := tls.Dial(network, myaddr+":"+port, &tls.Config{
@@ -358,6 +361,7 @@ func my_quic_then_tcp(echcfg []byte, host string, port string,
 		}
 		if terr != nil && super_verbose {
 			fmt.Printf("http/tls/tcp request failed for %s: via %s:%s alpn: %s %v\n", the_url, myaddr, port, e_alpn, terr)
+			fmt.Printf("viastr %s\n", viastr)
 		}
 		if terr != nil && strings.Contains(terr.Error(), "malformed HTTP") {
 			// that's ok actually, for our purposes, but this is fragile
@@ -373,8 +377,9 @@ func my_quic_then_tcp(echcfg []byte, host string, port string,
 			}
 			return tresp, viastr, terr
 		}
+		lasterr = terr
 	}
-	return nil, "", nil
+	return nil, viastr, lasterr
 }
 
 func get_origin_svcb(host string, port string) ([]byte, error) {
@@ -632,13 +637,13 @@ func get_https_rrs(host string, port string) ([]byte, error) {
 }
 
 func verify_configs(host string, port string,
-	configs []byte, optionals *ECHOptionals) (int, []byte, string, error) {
+	configs []byte, optionals *ECHOptionals) (int, string, error) {
 	var viastr string
 	count := int(0)
 	olen := len(configs)
 	offset := int(4)
-	goodones := []byte{0x00, 0x00}
 	goodlen := 0
+	var lasterr error
 
 	for offset <= olen {
 		// break into singleton ECHConfig values
@@ -646,7 +651,7 @@ func verify_configs(host string, port string,
 		if thislen <= 0 || offset+thislen >= olen {
 			fmt.Printf("olen: %d, offset, %d, thislen: %d\n",
 				olen, offset, thislen)
-			return 0, nil, "", errors.New("ECHConfigList decode error (1)")
+			return 0, "", errors.New("ECHConfigList decode error (1)")
 		}
 		thiscfg := []byte{byte((thislen + 4) / 256), byte((thislen + 4) % 256),
 			0xfe, 0x0d}
@@ -654,28 +659,28 @@ func verify_configs(host string, port string,
 		if super_verbose {
 			fmt.Printf("Config %d: %s\n", count,
 				base64.StdEncoding.EncodeToString(thiscfg))
-			//fmt.Printf("olen: %d, offset, %d, thislen: %d\n",
-			//olen, offset, thislen)
 		}
 		_, xviastr, nerr := my_quic_then_tcp(thiscfg, host, port, optionals, false)
+		lasterr = nerr
 		viastr = xviastr
 		if nerr != nil {
 			if super_verbose {
-				fmt.Printf("Config %d failed: %s\n", count,
-					base64.StdEncoding.EncodeToString(thiscfg))
+				fmt.Printf("Config %d failed: %s via %s\n", count,
+					base64.StdEncoding.EncodeToString(thiscfg), viastr)
 			}
 		} else {
 			count += 1
-			goodones = slices.Concat(goodones, thiscfg[2:])
 			goodlen += (thislen + 4)
 		}
 		offset += (thislen + 4)
 	}
-	// fix overall length
-	goodones[0] = byte(goodlen / 256)
-	goodones[1] = byte(goodlen % 256)
-
-	return count, goodones, viastr, nil
+	if count >= 1 {
+		if super_verbose {
+			fmt.Printf("verify count = %d\n", count)
+		}
+		return count, viastr, nil
+	}
+	return count, viastr, lasterr
 }
 
 func add_to_pile(host string, port string, source string, original any,
@@ -775,18 +780,19 @@ func verify_thepile() {
 		p := thepile[i]
 		for j := 0; j < len(p.details); j++ {
 			d := p.details[j]
-			count, _, viastr, err := verify_configs(p.name, p.port, d.singleton,
-				&p.optionals)
+			count, viastr, err := verify_configs(p.name, p.port, d.singleton, &p.optionals)
 			if err == nil && count == 1 {
 				if verbose {
-					fmt.Printf("Verified %s:%s singleton %d from %s\n",
-						p.name, p.port, j, p.source)
+					fmt.Printf("Verified %s:%s singleton %d from %s via %s\n",
+						p.name, p.port, j, p.source, viastr)
 				}
 				thepile[i].details[j].works = true
 				thepile[i].someworks = true
 				thepile[i].details[j].works_via = viastr
 				total_checked_good += 1
 			} else {
+				thepile[i].details[j].works = false
+				thepile[i].details[j].works_via = viastr
 				if verbose {
 					fmt.Printf("Failed to verify %s:%s entry %d\n",
 						p.name, p.port, j)
