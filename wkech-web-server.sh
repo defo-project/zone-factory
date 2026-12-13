@@ -428,6 +428,7 @@ then
                 actiontaken="true"
                 restartactiontaken="true"
             fi
+
         done
         echo "Oldest PEM file is $oldf (age: $oldest)"
         echo "Newest PEM file is $newf (age: $newest)"
@@ -457,6 +458,7 @@ then
             do
                 cid=$(getechconfigid "$file")
                 configids="$configids $cid "
+
             done
             echo "Existing config_id values: $configids"
 
@@ -491,6 +493,20 @@ then
             actiontaken="true"
             restartactiontaken="true"
         fi
+
+        # make/change a link to a fixed filename as needed
+        # we do need this as nginx now configures only filenames and not
+        # directory names or wildcards
+        # note: for us, this is only done just before a restart, if it
+        # were done randomly when a server might be about to start then
+        # things could get messy, so: don't do that
+        filenum=1
+        mkdir -p "$ECHDIR/$fehost.$feport/links"
+        for file in "$ECHDIR/$fehost.$feport/"*.pem.ech
+        do
+            ln -s -f $file "$ECHDIR/$fehost.$feport/links/file-$filenum.ech"
+            filenum=$((filenum+1))
+        done
 
         if [[ "$JUSTONE" == "yes" ]]
         then
